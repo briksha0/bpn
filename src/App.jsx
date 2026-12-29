@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { api, getToken, setToken, clearToken } from './api/client';
 import Login from './components/Login';
 import Navbar from './components/Navbar';
 import SummaryCards from './components/SummaryCards';
@@ -8,67 +9,105 @@ import ConfirmModal from './components/ConfirmModal';
 import Toast from './components/Toast';
 
 export default function App() {
-  const [user, setUser] = useState(() => {
-    try {
-      const saved = localStorage.getItem('sales_current_user');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
-
+  const [user, setUser] = useState(null);
+  const [checkingAuth, setCheckingAuth] = useState(true);
   const [entries, setEntries] = useState([]);
+  const [loadingEntries, setLoadingEntries] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [editingEntry, setEditingEntry] = useState(null);
   const [entryToDelete, setEntryToDelete] = useState(null);
   const [toast, setToast] = useState(null);
-
-  const storageKey = user ? `sales_entries_${user.email}` : null;
 
   const showToast = useCallback((message, type = 'success') => {
     setToast({ message, type, id: Date.now() });
   }, []);
 
-  useEffect(() => {
-    if (storageKey) {
-      try {
-        const savedEntries = localStorage.getItem(storageKey);
-        setEntries(savedEntries ? JSON.parse(savedEntries) : []);
-      } catch {
-        setEntries([]);
-      }
-    }
-  }, [storageKey]);
-
-  const persistEntries = (updated) => {
-    setEntries(updated);
-    if (storageKey) {
-      localStorage.setItem(storageKey, JSON.stringify(updated));
-    }
-  };
-
-  const handleLogin = (userData) => {
-    setUser(userData);
-    localStorage.setItem('sales_current_user', JSON.stringify(userData));
-    showToast(userData.isDemo ? 'Signed in with Demo account' : 'Signed in successfully');
-  };
-
-  const handleLogout = () => {
+  const handleLogout = useCallback((message) => {
+    clearToken();
     setUser(null);
     setEntries([]);
     setEditingEntry(null);
     setEntryToDelete(null);
-    localStorage.removeItem('sales_current_user');
+    if (message) {
+      showToast(message, 'error');
+    }
+  }, [showToast]);
+
+  // Restore session from stored JWT on page load
+  useEffect(() => {
+    const token = getToken();
+    if (!token) {
+      setCheckingAuth(false);
+      return;
+    }
+
+    api
+      .me()
+      .then((res) => setUser(res.user))
+      .catch(() => clearToken())
+      .finally(() => setCheckingAuth(false));
+  }, []);
+
+  // Fetch sales entries whenever user signs in
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    setLoadingEntries(true);
+
+    api
+      .getSales()
+      .then((data) => {
+        if (active) setEntries(data);
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err.status === 401) {
+          handleLogout('Session expired. Please sign in again.');
+        } else {
+          showToast(err.message || 'Failed to load sales entries.', 'error');
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingEntries(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [user, handleLogout, showToast]);
+
+  const handleLogin = ({ token, user: userData }) => {
+    setToken(token);
+    setUser(userData);
+    showToast(userData.isDemo ? 'Signed in with Demo account' : 'Signed in successfully');
   };
 
-  const handleSaveEntry = (entry) => {
-    const exists = entries.some((e) => e.id === entry.id);
-    const updated = exists
-      ? entries.map((e) => (e.id === entry.id ? entry : e))
-      : [entry, ...entries];
-
-    persistEntries(updated);
-    setEditingEntry(null);
-    showToast(exists ? 'Sales entry updated' : 'Sales entry added');
+  const handleSaveEntry = async (payload) => {
+    setIsSaving(true);
+    try {
+      if (editingEntry) {
+        const updated = await api.updateSale(editingEntry.id, payload);
+        setEntries((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item))
+        );
+        setEditingEntry(null);
+        showToast('Sales entry updated');
+      } else {
+        const created = await api.createSale(payload);
+        setEntries((prev) => [created, ...prev]);
+        showToast('Sales entry added');
+      }
+      return true;
+    } catch (err) {
+      if (err.status === 401) {
+        handleLogout('Session expired. Please sign in again.');
+      } else {
+        showToast(err.message || 'Could not save sales entry.', 'error');
+      }
+      return false;
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleStartEdit = (entry) => {
@@ -76,12 +115,32 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleConfirmDelete = (id) => {
-    persistEntries(entries.filter((e) => e.id !== id));
-    if (editingEntry?.id === id) setEditingEntry(null);
-    setEntryToDelete(null);
-    showToast('Sales entry deleted');
+  const handleConfirmDelete = async (id) => {
+    try {
+      await api.deleteSale(id);
+      setEntries((prev) => prev.filter((item) => item.id !== id));
+      if (editingEntry?.id === id) setEditingEntry(null);
+      setEntryToDelete(null);
+      showToast('Sales entry deleted');
+    } catch (err) {
+      if (err.status === 401) {
+        handleLogout('Session expired. Please sign in again.');
+      } else {
+        showToast(err.message || 'Could not delete sales entry.', 'error');
+      }
+    }
   };
+
+  if (checkingAuth) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="flex items-center gap-3 text-sm font-medium text-slate-500">
+          <span className="h-5 w-5 rounded-full border-2 border-indigo-600 border-t-transparent animate-spin" />
+          Checking session...
+        </div>
+      </div>
+    );
+  }
 
   if (!user) {
     return (
@@ -94,7 +153,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      <Navbar user={user} onLogout={handleLogout} />
+      <Navbar user={user} onLogout={() => handleLogout()} />
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
         <SummaryCards entries={entries} />
@@ -102,14 +161,23 @@ export default function App() {
           onSave={handleSaveEntry}
           editingEntry={editingEntry}
           onCancelEdit={() => setEditingEntry(null)}
+          isSaving={isSaving}
         />
-        <SalesTable
-          entries={entries}
-          editingId={editingEntry?.id}
-          onEdit={handleStartEdit}
-          onDeleteRequest={setEntryToDelete}
-          onNotify={(msg) => showToast(msg)}
-        />
+
+        {loadingEntries ? (
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-10 flex items-center justify-center gap-3 text-sm text-slate-500">
+            <span className="h-5 w-5 rounded-full border-2 border-indigo-600 border-t-transparent animate-spin" />
+            Loading sales records...
+          </div>
+        ) : (
+          <SalesTable
+            entries={entries}
+            editingId={editingEntry?.id}
+            onEdit={handleStartEdit}
+            onDeleteRequest={setEntryToDelete}
+            onNotify={(msg) => showToast(msg)}
+          />
+        )}
       </main>
 
       <ConfirmModal

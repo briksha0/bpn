@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { api } from '../api/client';
 
 export default function Login({ onLogin }) {
   const [isRegister, setIsRegister] = useState(false);
@@ -6,13 +7,14 @@ export default function Login({ onLogin }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   const switchMode = (registerMode) => {
     setIsRegister(registerMode);
     setError('');
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
 
@@ -26,27 +28,30 @@ export default function Login({ onLogin }) {
       return;
     }
 
-    const users = JSON.parse(localStorage.getItem('sales_users') || '{}');
-
-    if (isRegister) {
-      if (users[cleanEmail]) {
-        setError('An account with this email already exists.');
-        return;
-      }
-      users[cleanEmail] = { email: cleanEmail, password };
-      localStorage.setItem('sales_users', JSON.stringify(users));
-      onLogin({ email: cleanEmail });
-    } else {
-      if (!users[cleanEmail] || users[cleanEmail].password !== password) {
-        setError('Invalid email or password.');
-        return;
-      }
-      onLogin({ email: cleanEmail });
+    setSubmitting(true);
+    try {
+      const result = isRegister
+        ? await api.register(cleanEmail, password)
+        : await api.login(cleanEmail, password);
+      onLogin(result);
+    } catch (err) {
+      setError(err.message || 'Authentication failed. Please try again.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleDemoLogin = () => {
-    onLogin({ email: 'demo@salesportal.in', isDemo: true });
+  const handleDemoLogin = async () => {
+    setError('');
+    setSubmitting(true);
+    try {
+      const result = await api.demoLogin();
+      onLogin(result);
+    } catch (err) {
+      setError(err.message || 'Unable to start demo session.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -67,7 +72,7 @@ export default function Login({ onLogin }) {
               Track daily sales with weight precision.
             </h1>
             <p className="text-indigo-100 text-sm mt-3 leading-relaxed">
-              Log transactions by date, mix kilograms and grams seamlessly, and keep your rupee totals accurate.
+              Log transactions by date, mix kilograms and grams seamlessly, and keep your rupee totals synced to PostgreSQL.
             </p>
           </div>
 
@@ -105,6 +110,7 @@ export default function Login({ onLogin }) {
             <div className="mt-6 grid grid-cols-2 p-1 bg-slate-100 rounded-xl">
               <button
                 type="button"
+                disabled={submitting}
                 onClick={() => switchMode(false)}
                 className={`py-2 text-sm font-medium rounded-lg transition ${
                   !isRegister
@@ -116,6 +122,7 @@ export default function Login({ onLogin }) {
               </button>
               <button
                 type="button"
+                disabled={submitting}
                 onClick={() => switchMode(true)}
                 className={`py-2 text-sm font-medium rounded-lg transition ${
                   isRegister
@@ -220,9 +227,16 @@ export default function Login({ onLogin }) {
 
               <button
                 type="submit"
-                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white text-sm font-semibold rounded-xl shadow-sm shadow-indigo-600/25 transition"
+                disabled={submitting}
+                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed active:scale-[0.99] text-white text-sm font-semibold rounded-xl shadow-sm shadow-indigo-600/25 transition"
               >
-                {isRegister ? 'Create Account' : 'Sign In'}
+                {submitting
+                  ? isRegister
+                    ? 'Creating account...'
+                    : 'Signing in...'
+                  : isRegister
+                    ? 'Create Account'
+                    : 'Sign In'}
               </button>
             </form>
 
@@ -234,8 +248,9 @@ export default function Login({ onLogin }) {
 
             <button
               type="button"
+              disabled={submitting}
               onClick={handleDemoLogin}
-              className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-sm font-medium rounded-xl flex items-center justify-center gap-2 transition"
+              className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 disabled:opacity-60 border border-slate-200 text-slate-700 text-sm font-medium rounded-xl flex items-center justify-center gap-2 transition"
             >
               <svg className="w-4 h-4 text-indigo-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
