@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { formatDisplayDate, formatRupee } from '../utils/formatters';
+import { formatDisplayDate, formatRupee, getPendingAmount } from '../utils/formatters';
 
 export default function ConfirmModal({ entry, onConfirm, onCancel }) {
   useEffect(() => {
@@ -12,6 +12,8 @@ export default function ConfirmModal({ entry, onConfirm, onCancel }) {
   }, [entry, onCancel]);
 
   if (!entry) return null;
+
+  const pending = getPendingAmount(entry);
 
   return (
     <div
@@ -35,7 +37,7 @@ export default function ConfirmModal({ entry, onConfirm, onCancel }) {
               />
             </svg>
           </div>
-          <div className="flex-1">
+          <div className="flex-1 min-w-0">
             <h3 id="delete-modal-title" className="text-base font-semibold text-slate-900">
               Delete sales entry?
             </h3>
@@ -43,15 +45,27 @@ export default function ConfirmModal({ entry, onConfirm, onCancel }) {
               This action cannot be undone. The following record will be permanently removed:
             </p>
             <div className="mt-3 rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-sm flex items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <p className="font-medium text-slate-800">{formatDisplayDate(entry.date)}</p>
+                {entry.customerName && (
+                  <p className="text-xs font-medium text-slate-600 truncate mt-0.5">
+                    {entry.customerName}
+                  </p>
+                )}
                 <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
                   {entry.quantity} {entry.unit || 'kg'}
                 </p>
               </div>
-              <p className="font-semibold text-slate-900 tabular-nums">
-                {formatRupee(entry.rupee)}
-              </p>
+              <div className="text-right shrink-0">
+                <p className="font-semibold text-slate-900 tabular-nums">
+                  {formatRupee(entry.rupee)}
+                </p>
+                {pending > 0 && (
+                  <p className="text-xs font-medium text-rose-600 tabular-nums mt-0.5">
+                    Pending {formatRupee(pending)}
+                  </p>
+                )}
+              </div>
             </div>
           </div>
         </div>

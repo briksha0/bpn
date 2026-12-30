@@ -18,6 +18,69 @@ export const getRatePerKg = (quantity, unit = 'kg', rupee = 0) => {
   return (amount / grams) * 1000;
 };
 
+export const getPendingAmount = (entry) => {
+  const rupee = parseFloat(entry?.rupee) || 0;
+  const rawPending =
+    entry?.pendingAmount !== undefined && entry?.pendingAmount !== null
+      ? parseFloat(entry.pendingAmount)
+      : entry?.paymentStatus === 'pending'
+        ? rupee
+        : 0;
+
+  if (isNaN(rawPending) || rawPending <= 0) return 0;
+  return Math.min(Number(rawPending.toFixed(2)), Number(rupee.toFixed(2)));
+};
+
+export const getPaidAmount = (entry) => {
+  const rupee = parseFloat(entry?.rupee) || 0;
+  const pending = getPendingAmount(entry);
+  return Math.max(0, Number((rupee - pending).toFixed(2)));
+};
+
+export const getPendingByCustomer = (entries) => {
+  const grouped = new Map();
+
+  entries.forEach((item) => {
+    const pending = getPendingAmount(item);
+    if (pending <= 0) return;
+
+    const cleanName = (item?.customerName || '').trim().replace(/\s+/g, ' ');
+    const isUnnamed = !cleanName;
+    const key = isUnnamed ? '__unnamed__' : cleanName.toLowerCase();
+
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.totalPending = Number((existing.totalPending + pending).toFixed(2));
+      existing.count += 1;
+    } else {
+      grouped.set(key, {
+        key,
+        name: isUnnamed ? 'Unnamed Customer' : cleanName,
+        isUnnamed,
+        totalPending: pending,
+        count: 1,
+      });
+    }
+  });
+
+  return Array.from(grouped.values()).sort((a, b) => {
+    if (b.totalPending !== a.totalPending) return b.totalPending - a.totalPending;
+    if (a.isUnnamed !== b.isUnnamed) return a.isUnnamed ? 1 : -1;
+    return a.name.localeCompare(b.name);
+  });
+};
+
+export const formatPaymentStatusLabel = (entry) => {
+  const pending = getPendingAmount(entry);
+  const rupee = parseFloat(entry?.rupee) || 0;
+  const status = entry?.paymentStatus || 'cash';
+
+  if (pending >= rupee && rupee > 0) return 'Pending';
+  if (status === 'online') return pending > 0 ? 'Online (Partial)' : 'Online';
+  if (status === 'cash') return pending > 0 ? 'Cash (Partial)' : 'Cash';
+  return pending > 0 ? 'Pending (Partial)' : 'Pending';
+};
+
 export const formatTotalWeight = (entries) => {
   const totalGrams = entries.reduce(
     (sum, item) => sum + toGrams(item.quantity, item.unit || 'kg'),
@@ -62,12 +125,16 @@ export const formatWeekday = (dateStr) => {
 export const exportToCSV = (entries) => {
   if (!entries.length) return false;
 
-  const headers = ['Date', 'Quantity', 'Unit', 'Rupee'];
+  const headers = ['Date', 'Customer', 'Quantity', 'Unit', 'Rupee', 'Status', 'Paid', 'Pending'];
   const rows = entries.map((e) => [
     e.date,
+    e.customerName || '',
     e.quantity,
     e.unit || 'kg',
     e.rupee,
+    formatPaymentStatusLabel(e),
+    getPaidAmount(e),
+    getPendingAmount(e),
   ]);
 
   const csvString = [headers, ...rows]
