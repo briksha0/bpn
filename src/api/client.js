@@ -33,6 +33,21 @@ async function request(endpoint, options = {}) {
   return data;
 }
 
+function buildSalesQuery(params) {
+  if (!params) return '';
+  const normalized = typeof params === 'string' ? { date: params } : params;
+  const search = new URLSearchParams();
+
+  Object.entries(normalized).forEach(([key, value]) => {
+    if (value === undefined || value === null || value === '' || value === false) return;
+    if ((key === 'status' || key === 'unit') && value === 'all') return;
+    search.set(key, String(value));
+  });
+
+  const query = search.toString();
+  return query ? `?${query}` : '';
+}
+
 export const api = {
   register: (email, password) =>
     request('/api/auth/register', {
@@ -50,8 +65,7 @@ export const api = {
     }),
   me: () => request('/api/auth/me'),
 
-  getSales: (date) =>
-    request(date ? `/api/sales?date=${encodeURIComponent(date)}` : '/api/sales'),
+  getSales: (params) => request(`/api/sales${buildSalesQuery(params)}`),
   createSale: (payload) =>
     request('/api/sales', {
       method: 'POST',

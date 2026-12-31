@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { api, getToken, setToken, clearToken } from './api/client';
+import { DEFAULT_FILTERS } from './utils/formatters';
 import Login from './components/Login';
 import Navbar from './components/Navbar';
 import SummaryCards from './components/SummaryCards';
@@ -14,24 +15,50 @@ export default function App() {
   const [entries, setEntries] = useState([]);
   const [loadingEntries, setLoadingEntries] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [settlingId, setSettlingId] = useState(null);
   const [editingEntry, setEditingEntry] = useState(null);
   const [entryToDelete, setEntryToDelete] = useState(null);
+  const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [toast, setToast] = useState(null);
 
   const showToast = useCallback((message, type = 'success') => {
     setToast({ message, type, id: Date.now() });
   }, []);
 
-  const handleLogout = useCallback((message) => {
-    clearToken();
-    setUser(null);
-    setEntries([]);
-    setEditingEntry(null);
-    setEntryToDelete(null);
-    if (message) {
-      showToast(message, 'error');
-    }
-  }, [showToast]);
+  const handleFilterChange = useCallback((patch) => {
+    setFilters((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleResetFilters = useCallback(() => {
+    setFilters(DEFAULT_FILTERS);
+  }, []);
+
+  const handleLogout = useCallback(
+    (message) => {
+      clearToken();
+      setUser(null);
+      setEntries([]);
+      setEditingEntry(null);
+      setEntryToDelete(null);
+      setFilters(DEFAULT_FILTERS);
+      if (message) {
+        showToast(message, 'error');
+      }
+    },
+    [showToast]
+  );
+
+  // Unique customer suggestions for form autocomplete & filter dropdown
+  const customerSuggestions = useMemo(() => {
+    const seen = new Map();
+    entries.forEach((item) => {
+      const cleanName = (item.customerName || '').trim().replace(/\s+/g, ' ');
+      if (!cleanName) return;
+      const key = cleanName.toLowerCase();
+      if (!seen.has(key)) seen.set(key, cleanName);
+    });
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+  }, [entries]);
 
   // Restore session from stored JWT on page load
   useEffect(() => {
@@ -110,6 +137,48 @@ export default function App() {
     }
   };
 
+  const handleMarkPaid = async (entry, method) => {
+    setSettlingId(entry.id);
+    try {
+      const updated = await api.updateSale(entry.id, {
+        date: entry.date,
+        customerName: entry.customerName || '',
+        quantity: entry.quantity,
+        unit: entry.unit || 'kg',
+        rupee: entry.rupee,
+        paymentStatus: method,
+        pendingAmount: 0,
+      });
+      setEntries((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item))
+      );
+      if (editingEntry?.id === updated.id) setEditingEntry(null);
+      showToast(`Marked paid via ${method === 'online' ? 'Online' : 'Cash'}`);
+    } catch (err) {
+      if (err.status === 401) {
+        handleLogout('Session expired. Please sign in again.');
+      } else {
+        showToast(err.message || 'Could not settle pending payment.', 'error');
+      }
+    } finally {
+      setSettlingId(null);
+    }
+  };
+
+  // Clears conflicting date/unit/amount filters so older pending balances appear cleanly
+  const handleSelectPendingCustomer = (customer) => {
+    setFilters({
+      ...DEFAULT_FILTERS,
+      status: 'pending',
+      customerSearch: customer.isUnnamed ? '' : customer.name,
+      onlyUnnamed: Boolean(customer.isUnnamed),
+    });
+    document.getElementById('sales-records')?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start',
+    });
+  };
+
   const handleStartEdit = (entry) => {
     setEditingEntry(entry);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -156,12 +225,16 @@ export default function App() {
       <Navbar user={user} onLogout={() => handleLogout()} />
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-        <SummaryCards entries={entries} />
+        <SummaryCards
+          entries={entries}
+          onSelectCustomer={handleSelectPendingCustomer}
+        />
         <SalesForm
           onSave={handleSaveEntry}
           editingEntry={editingEntry}
           onCancelEdit={() => setEditingEntry(null)}
           isSaving={isSaving}
+          customerSuggestions={customerSuggestions}
         />
 
         {loadingEntries ? (
@@ -175,7 +248,13 @@ export default function App() {
             editingId={editingEntry?.id}
             onEdit={handleStartEdit}
             onDeleteRequest={setEntryToDelete}
+            onMarkPaid={handleMarkPaid}
+            settlingId={settlingId}
             onNotify={(msg) => showToast(msg)}
+            filters={filters}
+            onFilterChange={handleFilterChange}
+            onResetFilters={handleResetFilters}
+            customerSuggestions={customerSuggestions}
           />
         )}
       </main>

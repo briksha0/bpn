@@ -4,9 +4,21 @@ import { requireAuth } from '../middleware/auth.js';
 
 const router = express.Router();
 const VALID_STATUSES = ['cash', 'online', 'pending'];
+const VALID_UNITS = ['kg', 'g'];
 const MAX_CUSTOMER_NAME_LENGTH = 120;
 
+const SORT_COLUMNS = {
+  date: 'date',
+  quantity: "CASE WHEN unit = 'kg' THEN quantity * 1000 ELSE quantity END",
+  rupee: 'rupee',
+  pendingAmount: 'pending_amount',
+};
+
 router.use(requireAuth);
+
+function singleQueryString(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
 
 function isValidDateString(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -72,7 +84,7 @@ function validateSalesPayload(body) {
     return { error: 'Quantity must be greater than 0.' };
   }
 
-  if (unit !== 'kg' && unit !== 'g') {
+  if (!VALID_UNITS.includes(unit)) {
     return { error: 'Unit must be kg or g.' };
   }
 
@@ -118,20 +130,30 @@ function validateSalesPayload(body) {
   };
 }
 
-// GET /api/sales (?date=YYYY-MM-DD&status=cash|online|pending&customer=name optional)
+// GET /api/sales
+// Supports: date, fromDate, toDate, status, customer, unnamed, unit, minRupee, maxRupee, sortBy, sortDir
 router.get('/', async (req, res, next) => {
   try {
-    const filterDate = req.query.date;
-    const filterStatus = req.query.status;
-    const filterCustomer = req.query.customer;
-    const params = [req.user.id];
+    const filterDate = singleQueryString(req.query.date);
+    const fromDate = singleQueryString(req.query.fromDate);
+    const toDate = singleQueryString(req.query.toDate);
+    const filterStatus = singleQueryString(req.query.status).toLowerCase();
+    const filterCustomer = singleQueryString(req.query.customer);
+    const filterUnnamed = singleQueryString(req.query.unnamed).toLowerCase();
+    const filterUnit = singleQueryString(req.query.unit).toLowerCase();
+    const rawMinRupee = singleQueryString(req.query.minRupee);
+    const rawMaxRupee = singleQueryString(req.query.maxRupee);
+    const sortBy = singleQueryString(req.query.sortBy) || 'date';
+    const sortDir = singleQueryString(req.query.sortDir).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
 
+    const params = [req.user.id];
     let sql = `
       SELECT id, date, customer_name, quantity, unit, rupee, payment_status, pending_amount, created_at, updated_at
       FROM sales_entries
       WHERE user_id = $1
     `;
 
+    // Exact date filter
     if (filterDate) {
       if (!isValidDateString(filterDate)) {
         return res.status(400).json({ error: 'Invalid date filter.' });
@@ -140,26 +162,95 @@ router.get('/', async (req, res, next) => {
       sql += ` AND date = $${params.length}`;
     }
 
-    if (filterStatus) {
-      const normalized = String(filterStatus).trim().toLowerCase();
-      if (!VALID_STATUSES.includes(normalized)) {
+    // Date range filter
+    if (fromDate) {
+      if (!isValidDateString(fromDate)) {
+        return res.status(400).json({ error: 'Invalid fromDate filter.' });
+      }
+    }
+    if (toDate) {
+      if (!isValidDateString(toDate)) {
+        return res.status(400).json({ error: 'Invalid toDate filter.' });
+      }
+    }
+    if (fromDate && toDate && fromDate > toDate) {
+      return res.status(400).json({ error: 'From date cannot be after To date.' });
+    }
+    if (fromDate) {
+      params.push(fromDate);
+      sql += ` AND date >= $${params.length}`;
+    }
+    if (toDate) {
+      params.push(toDate);
+      sql += ` AND date <= $${params.length}`;
+    }
+
+    // Payment status filter
+    if (filterStatus && filterStatus !== 'all') {
+      if (!VALID_STATUSES.includes(filterStatus)) {
         return res.status(400).json({ error: 'Invalid status filter.' });
       }
-      if (normalized === 'pending') {
+      if (filterStatus === 'pending') {
         sql += ` AND (payment_status = 'pending' OR pending_amount > 0)`;
       } else {
-        params.push(normalized);
+        params.push(filterStatus);
         sql += ` AND payment_status = $${params.length} AND (rupee - pending_amount) > 0`;
       }
     }
 
-    if (typeof filterCustomer === 'string' && filterCustomer.trim()) {
-      const escaped = filterCustomer.trim().replace(/[\\%_]/g, '\\$&');
+    // Customer filter (unnamed OR partial match)
+    if (filterUnnamed === 'true' || filterUnnamed === '1') {
+      sql += ` AND TRIM(customer_name) = ''`;
+    } else if (filterCustomer) {
+      const escaped = filterCustomer.replace(/[\\%_]/g, '\\$&');
       params.push(`%${escaped}%`);
       sql += ` AND customer_name ILIKE $${params.length} ESCAPE '\\'`;
     }
 
-    sql += ` ORDER BY date DESC, id DESC`;
+    // Unit filter
+    if (filterUnit && filterUnit !== 'all') {
+      if (!VALID_UNITS.includes(filterUnit)) {
+        return res.status(400).json({ error: 'Invalid unit filter.' });
+      }
+      params.push(filterUnit);
+      sql += ` AND unit = $${params.length}`;
+    }
+
+    // Rupee range filter
+    let parsedMin = null;
+    let parsedMax = null;
+
+    if (rawMinRupee !== '') {
+      parsedMin = Number(rawMinRupee);
+      if (!Number.isFinite(parsedMin) || parsedMin < 0) {
+        return res.status(400).json({ error: 'Invalid minRupee filter.' });
+      }
+    }
+    if (rawMaxRupee !== '') {
+      parsedMax = Number(rawMaxRupee);
+      if (!Number.isFinite(parsedMax) || parsedMax < 0) {
+        return res.status(400).json({ error: 'Invalid maxRupee filter.' });
+      }
+    }
+    if (parsedMin !== null && parsedMax !== null && parsedMin > parsedMax) {
+      return res.status(400).json({ error: 'Minimum rupee cannot be greater than maximum rupee.' });
+    }
+    if (parsedMin !== null) {
+      params.push(parsedMin);
+      sql += ` AND rupee >= $${params.length}`;
+    }
+    if (parsedMax !== null) {
+      params.push(parsedMax);
+      sql += ` AND rupee <= $${params.length}`;
+    }
+
+    // Sorting (whitelisted expressions only)
+    if (sortBy === 'customerName') {
+      sql += ` ORDER BY LOWER(NULLIF(TRIM(customer_name), '')) ${sortDir} NULLS LAST, id DESC`;
+    } else {
+      const sortExpr = SORT_COLUMNS[sortBy] || 'date';
+      sql += ` ORDER BY ${sortExpr} ${sortDir}, id DESC`;
+    }
 
     const { rows } = await pool.query(sql, params);
     return res.json(rows.map(formatEntry));

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   formatRupee,
   formatTotalWeight,
@@ -8,9 +8,22 @@ import {
   getTodayDate,
   getPaidAmount,
   getPendingAmount,
+  getDatePresetRange,
+  matchesSaleFilters,
+  hasActiveFilters,
   exportToCSV,
   toGrams,
 } from '../utils/formatters';
+
+const DATE_PRESETS = [
+  { key: 'all', label: 'All Dates' },
+  { key: 'today', label: 'Today' },
+  { key: 'yesterday', label: 'Yesterday' },
+  { key: 'last7', label: '7 Days' },
+  { key: 'thisMonth', label: 'This Month' },
+  { key: 'lastMonth', label: 'Last Month' },
+  { key: 'custom', label: 'Custom' },
+];
 
 function SortIcon({ active, direction }) {
   return (
@@ -107,18 +120,20 @@ export default function SalesTable({
   onMarkPaid,
   settlingId,
   onNotify,
-  statusFilter,
-  onStatusFilterChange,
-  customerSearch,
-  onCustomerSearchChange,
-  onlyUnnamed,
-  onClearUnnamed,
+  filters,
+  onFilterChange,
+  onResetFilters,
+  customerSuggestions = [],
 }) {
-  const [filterDate, setFilterDate] = useState('');
   const [sortConfig, setSortConfig] = useState({ key: 'date', direction: 'desc' });
   const [settlingRowId, setSettlingRowId] = useState(null);
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
 
   const today = getTodayDate();
+
+  useEffect(() => {
+    setSettlingRowId(null);
+  }, [filters]);
 
   const handleSort = (key) => {
     setSortConfig((prev) => ({
@@ -127,25 +142,57 @@ export default function SalesTable({
     }));
   };
 
-  const filteredAndSorted = useMemo(() => {
-    const query = (customerSearch || '').trim().toLowerCase();
+  const handleDatePreset = (presetKey) => {
+    if (presetKey === 'custom') {
+      onFilterChange({ datePreset: 'custom' });
+      return;
+    }
+    const range = getDatePresetRange(presetKey);
+    onFilterChange({
+      datePreset: presetKey,
+      fromDate: range.fromDate,
+      toDate: range.toDate,
+    });
+  };
 
-    const filtered = entries.filter((e) => {
-      if (filterDate && e.date !== filterDate) return false;
+  const handleCustomerDropdown = (value) => {
+    if (value === '__all__') {
+      onFilterChange({ customerSearch: '', onlyUnnamed: false });
+    } else if (value === '__unnamed__') {
+      onFilterChange({ customerSearch: '', onlyUnnamed: true });
+    } else {
+      onFilterChange({ customerSearch: value, onlyUnnamed: false });
+    }
+  };
 
-      const cleanName = (e.customerName || '').trim();
-      if (onlyUnnamed && cleanName) return false;
-      if (!onlyUnnamed && query && !cleanName.toLowerCase().includes(query)) return false;
+  const dropdownValue = useMemo(() => {
+    if (filters.onlyUnnamed) return '__unnamed__';
+    const trimmed = (filters.customerSearch || '').trim();
+    if (!trimmed) return '__all__';
+    const exactMatch = customerSuggestions.find(
+      (name) => name.toLowerCase() === trimmed.toLowerCase()
+    );
+    return exactMatch || '__custom__';
+  }, [filters.onlyUnnamed, filters.customerSearch, customerSuggestions]);
 
+  // Live counts for status chips (respecting all non-status filters)
+  const statusCounts = useMemo(() => {
+    const counts = { all: 0, online: 0, cash: 0, pending: 0 };
+    entries.forEach((e) => {
+      if (!matchesSaleFilters(e, filters, { ignoreStatus: true })) return;
+      counts.all += 1;
       const status = e.paymentStatus || 'cash';
       const paid = getPaidAmount(e);
       const pending = getPendingAmount(e);
-
-      if (statusFilter === 'online') return status === 'online' && paid > 0;
-      if (statusFilter === 'cash') return status === 'cash' && paid > 0;
-      if (statusFilter === 'pending') return pending > 0 || status === 'pending';
-      return true;
+      if (status === 'online' && paid > 0) counts.online += 1;
+      if (status === 'cash' && paid > 0) counts.cash += 1;
+      if (pending > 0 || status === 'pending') counts.pending += 1;
     });
+    return counts;
+  }, [entries, filters]);
+
+  const filteredAndSorted = useMemo(() => {
+    const filtered = entries.filter((e) => matchesSaleFilters(e, filters));
 
     return [...filtered].sort((a, b) => {
       if (sortConfig.key === 'customerName') {
@@ -177,7 +224,7 @@ export default function SalesTable({
       if (aVal > bVal) return sortConfig.direction === 'asc' ? 1 : -1;
       return b.id - a.id;
     });
-  }, [entries, filterDate, statusFilter, customerSearch, onlyUnnamed, sortConfig]);
+  }, [entries, filters, sortConfig]);
 
   const footerTotals = useMemo(() => {
     const names = new Set();
@@ -202,6 +249,101 @@ export default function SalesTable({
     return { ...totals, customerCount: names.size };
   }, [filteredAndSorted]);
 
+  const isInvalidDateRange = Boolean(
+    filters.fromDate && filters.toDate && filters.fromDate > filters.toDate
+  );
+
+  const isInvalidAmountRange = Boolean(
+    filters.minRupee !== '' &&
+      filters.maxRupee !== '' &&
+      !isNaN(parseFloat(filters.minRupee)) &&
+      !isNaN(parseFloat(filters.maxRupee)) &&
+      parseFloat(filters.minRupee) > parseFloat(filters.maxRupee)
+  );
+
+  const advancedFilterCount =
+    (filters.unit !== 'all' ? 1 : 0) +
+    (filters.minRupee !== '' || filters.maxRupee !== '' ? 1 : 0);
+
+  const isFiltered = hasActiveFilters(filters);
+
+  const activeChips = useMemo(() => {
+    const chips = [];
+
+    if (filters.fromDate || filters.toDate) {
+      let label = '';
+      if (filters.datePreset === 'today') label = 'Date: Today';
+      else if (filters.datePreset === 'yesterday') label = 'Date: Yesterday';
+      else if (filters.datePreset === 'last7') label = 'Date: Last 7 Days';
+      else if (filters.datePreset === 'thisMonth') label = 'Date: This Month';
+      else if (filters.datePreset === 'lastMonth') label = 'Date: Last Month';
+      else if (filters.fromDate && filters.toDate) {
+        label =
+          filters.fromDate === filters.toDate
+            ? `Date: ${formatDisplayDate(filters.fromDate)}`
+            : `Date: ${formatDisplayDate(filters.fromDate)} – ${formatDisplayDate(filters.toDate)}`;
+      } else if (filters.fromDate) {
+        label = `From: ${formatDisplayDate(filters.fromDate)}`;
+      } else {
+        label = `Until: ${formatDisplayDate(filters.toDate)}`;
+      }
+      chips.push({
+        key: 'date',
+        label,
+        onRemove: () => onFilterChange({ datePreset: 'all', fromDate: '', toDate: '' }),
+      });
+    }
+
+    if (filters.status !== 'all') {
+      const cap = filters.status.charAt(0).toUpperCase() + filters.status.slice(1);
+      chips.push({
+        key: 'status',
+        label: `Status: ${cap}`,
+        onRemove: () => onFilterChange({ status: 'all' }),
+      });
+    }
+
+    if (filters.onlyUnnamed) {
+      chips.push({
+        key: 'customer',
+        label: 'Customer: Unnamed only',
+        onRemove: () => onFilterChange({ onlyUnnamed: false }),
+      });
+    } else if ((filters.customerSearch || '').trim()) {
+      chips.push({
+        key: 'customer',
+        label: `Customer: ${filters.customerSearch.trim()}`,
+        onRemove: () => onFilterChange({ customerSearch: '' }),
+      });
+    }
+
+    if (filters.unit !== 'all') {
+      chips.push({
+        key: 'unit',
+        label: `Unit: ${filters.unit}`,
+        onRemove: () => onFilterChange({ unit: 'all' }),
+      });
+    }
+
+    if (filters.minRupee !== '' || filters.maxRupee !== '') {
+      let label = '';
+      if (filters.minRupee !== '' && filters.maxRupee !== '') {
+        label = `Amount: ${formatRupee(filters.minRupee)} – ${formatRupee(filters.maxRupee)}`;
+      } else if (filters.minRupee !== '') {
+        label = `Min Amount: ${formatRupee(filters.minRupee)}`;
+      } else {
+        label = `Max Amount: ${formatRupee(filters.maxRupee)}`;
+      }
+      chips.push({
+        key: 'amount',
+        label,
+        onRemove: () => onFilterChange({ minRupee: '', maxRupee: '' }),
+      });
+    }
+
+    return chips;
+  }, [filters, onFilterChange]);
+
   const handleExport = () => {
     if (exportToCSV(filteredAndSorted)) {
       onNotify?.(`Exported ${filteredAndSorted.length} record(s) to CSV`);
@@ -214,17 +356,11 @@ export default function SalesTable({
   };
 
   const statusTabs = [
-    { key: 'all', label: 'All' },
-    { key: 'online', label: 'Online' },
-    { key: 'cash', label: 'Cash' },
-    { key: 'pending', label: 'Pending' },
+    { key: 'all', label: 'All', count: statusCounts.all },
+    { key: 'online', label: 'Online', count: statusCounts.online },
+    { key: 'cash', label: 'Cash', count: statusCounts.cash },
+    { key: 'pending', label: 'Pending', count: statusCounts.pending },
   ];
-
-  const hasFilters =
-    Boolean(filterDate) ||
-    statusFilter !== 'all' ||
-    Boolean((customerSearch || '').trim()) ||
-    onlyUnnamed;
 
   return (
     <section
@@ -232,63 +368,98 @@ export default function SalesTable({
       className="scroll-mt-20 bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden"
     >
       {/* Toolbar */}
-      <div className="p-4 sm:p-5 border-b border-slate-200/80 flex flex-col gap-3">
+      <div className="p-4 sm:p-5 border-b border-slate-200/80 space-y-3.5">
+        {/* Header Row */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-base font-semibold text-slate-900">Sales Records</h2>
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 tabular-nums">
-              {filteredAndSorted.length}
+              {isFiltered
+                ? `${filteredAndSorted.length} of ${entries.length}`
+                : entries.length}
             </span>
-            {onlyUnnamed && (
-              <button
-                type="button"
-                onClick={onClearUnnamed}
-                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200/80 hover:bg-rose-100 transition"
-              >
-                Unnamed only
-                <span aria-hidden="true">×</span>
-              </button>
-            )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleExport}
-            disabled={!filteredAndSorted.length}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white rounded-xl shadow-xs transition"
-          >
-            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V4"
-              />
-            </svg>
-            Export CSV
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowMoreFilters((prev) => !prev)}
+              aria-expanded={showMoreFilters}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border rounded-xl transition ${
+                showMoreFilters || advancedFilterCount > 0
+                  ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"
+                />
+              </svg>
+              <span>More Filters</span>
+              {advancedFilterCount > 0 && (
+                <span className="inline-flex h-4 min-w-[16px] px-1 items-center justify-center rounded-full bg-indigo-600 text-white text-[10px] font-bold">
+                  {advancedFilterCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExport}
+              disabled={!filteredAndSorted.length}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white rounded-xl shadow-xs transition"
+            >
+              <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V4"
+                />
+              </svg>
+              Export CSV{isFiltered && filteredAndSorted.length > 0 ? ` (${filteredAndSorted.length})` : ''}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          {/* Status Filter Chips + Customer Search */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex flex-wrap p-0.5 bg-slate-100 rounded-xl gap-0.5">
-              {statusTabs.map((tab) => (
+        {/* Row 1: Payment Status Chips + Customer Search/Select */}
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+          <div className="inline-flex flex-wrap p-0.5 bg-slate-100 rounded-xl gap-0.5 w-fit">
+            {statusTabs.map((tab) => {
+              const active = filters.status === tab.key;
+              return (
                 <button
                   key={tab.key}
                   type="button"
-                  onClick={() => onStatusFilterChange(tab.key)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
-                    statusFilter === tab.key
+                  onClick={() => onFilterChange({ status: tab.key })}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
+                    active
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
-                  {tab.label}
+                  <span>{tab.label}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+                      active
+                        ? tab.key === 'pending'
+                          ? 'bg-rose-50 text-rose-700'
+                          : 'bg-slate-100 text-slate-700'
+                        : 'bg-slate-200/70 text-slate-500'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
                 </button>
-              ))}
-            </div>
+              );
+            })}
+          </div>
 
-            <div className="relative">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Customer Search */}
+            <div className="relative flex-1 sm:flex-none">
               <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 pointer-events-none">
                 <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path
@@ -300,16 +471,18 @@ export default function SalesTable({
               </span>
               <input
                 type="text"
-                value={customerSearch}
-                onChange={(e) => onCustomerSearchChange(e.target.value)}
+                value={filters.customerSearch}
+                onChange={(e) =>
+                  onFilterChange({ customerSearch: e.target.value, onlyUnnamed: false })
+                }
                 placeholder="Search customer..."
                 aria-label="Search by customer name"
-                className="w-44 sm:w-52 pl-8 pr-7 py-1.5 text-xs font-medium bg-slate-50/70 border border-slate-200 rounded-xl text-slate-700 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition"
+                className="w-full sm:w-48 pl-8 pr-7 py-1.5 text-xs font-medium bg-slate-50/70 border border-slate-200 rounded-xl text-slate-700 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition"
               />
-              {customerSearch && (
+              {filters.customerSearch && (
                 <button
                   type="button"
-                  onClick={() => onCustomerSearchChange('')}
+                  onClick={() => onFilterChange({ customerSearch: '' })}
                   aria-label="Clear customer search"
                   className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-700"
                 >
@@ -317,59 +490,240 @@ export default function SalesTable({
                 </button>
               )}
             </div>
+
+            {/* Customer Dropdown */}
+            <select
+              value={dropdownValue}
+              onChange={(e) => handleCustomerDropdown(e.target.value)}
+              aria-label="Select customer filter"
+              className="px-3 py-1.5 text-xs font-medium bg-slate-50/70 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition max-w-[180px]"
+            >
+              <option value="__all__">All Customers</option>
+              <option value="__unnamed__">Unnamed only</option>
+              {dropdownValue === '__custom__' && (
+                <option value="__custom__">Search: {filters.customerSearch}</option>
+              )}
+              {customerSuggestions.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Row 2: Date Presets & From/To Range */}
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1 p-0.5 bg-slate-100 rounded-xl w-fit">
+            {DATE_PRESETS.map((preset) => (
+              <button
+                key={preset.key}
+                type="button"
+                onClick={() => handleDatePreset(preset.key)}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition whitespace-nowrap ${
+                  filters.datePreset === preset.key
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
           </div>
 
-          {/* Date Controls */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex p-0.5 bg-slate-100 rounded-xl">
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="filter-from-date" className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                From
+              </label>
+              <input
+                id="filter-from-date"
+                type="date"
+                value={filters.fromDate}
+                onChange={(e) =>
+                  onFilterChange({ datePreset: 'custom', fromDate: e.target.value })
+                }
+                className="px-2.5 py-1.5 text-xs font-medium bg-slate-50/70 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="filter-to-date" className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                To
+              </label>
+              <input
+                id="filter-to-date"
+                type="date"
+                value={filters.toDate}
+                onChange={(e) =>
+                  onFilterChange({ datePreset: 'custom', toDate: e.target.value })
+                }
+                className="px-2.5 py-1.5 text-xs font-medium bg-slate-50/70 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Collapsible Advanced Filters (Unit & Amount Range) */}
+        {showMoreFilters && (
+          <div className="p-3.5 rounded-xl bg-slate-50/90 border border-slate-200/80 grid grid-cols-1 sm:grid-cols-12 gap-3.5 items-end">
+            <div className="sm:col-span-4">
+              <span className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5">
+                Quantity Unit
+              </span>
+              <div className="grid grid-cols-3 p-0.5 bg-slate-200/70 rounded-xl gap-0.5">
+                {[
+                  { key: 'all', label: 'All' },
+                  { key: 'kg', label: 'kg' },
+                  { key: 'g', label: 'g' },
+                ].map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => onFilterChange({ unit: opt.key })}
+                    className={`py-1.5 text-xs font-semibold rounded-lg transition ${
+                      filters.unit === opt.key
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="sm:col-span-4">
+              <label
+                htmlFor="filter-min-rupee"
+                className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5"
+              >
+                Min Amount (₹)
+              </label>
+              <div className="relative">
+                <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 text-xs font-semibold pointer-events-none">
+                  ₹
+                </span>
+                <input
+                  id="filter-min-rupee"
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  min="0"
+                  value={filters.minRupee}
+                  onChange={(e) => onFilterChange({ minRupee: e.target.value })}
+                  placeholder="0"
+                  className="w-full pl-7 pr-3 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="sm:col-span-4">
+              <label
+                htmlFor="filter-max-rupee"
+                className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-1.5"
+              >
+                Max Amount (₹)
+              </label>
+              <div className="relative">
+                <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 text-xs font-semibold pointer-events-none">
+                  ₹
+                </span>
+                <input
+                  id="filter-max-rupee"
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  min="0"
+                  value={filters.maxRupee}
+                  onChange={(e) => onFilterChange({ maxRupee: e.target.value })}
+                  placeholder="Any"
+                  className="w-full pl-7 pr-3 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-xl text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 tabular-nums"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Inline Validation Warnings for Ranges */}
+        {isInvalidDateRange && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
+            <span>From date is after To date, so no rows match.</span>
+            <button
+              type="button"
+              onClick={() =>
+                onFilterChange({
+                  datePreset: 'custom',
+                  fromDate: filters.toDate,
+                  toDate: filters.fromDate,
+                })
+              }
+              className="font-semibold underline hover:text-amber-950"
+            >
+              Swap dates
+            </button>
+          </div>
+        )}
+
+        {isInvalidAmountRange && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
+            <span>Minimum amount is greater than Maximum amount.</span>
+            <button
+              type="button"
+              onClick={() =>
+                onFilterChange({
+                  minRupee: filters.maxRupee,
+                  maxRupee: filters.minRupee,
+                })
+              }
+              className="font-semibold underline hover:text-amber-950"
+            >
+              Swap amounts
+            </button>
+          </div>
+        )}
+
+        {/* Active Filter Pills + Live Filtered Totals Strip */}
+        {isFiltered && (
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-1 border-t border-slate-100">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeChips.map((chip) => (
+                <button
+                  key={chip.key}
+                  type="button"
+                  onClick={chip.onRemove}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/80 hover:bg-indigo-100 transition"
+                >
+                  <span>{chip.label}</span>
+                  <span aria-hidden="true">×</span>
+                </button>
+              ))}
               <button
                 type="button"
-                onClick={() => setFilterDate('')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
-                  !filterDate
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-500 hover:text-slate-700'
-                }`}
+                onClick={onResetFilters}
+                className="px-2 py-1 text-[11px] font-semibold text-slate-500 hover:text-red-600 transition"
               >
-                All Dates
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterDate(today)}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
-                  filterDate === today
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-500 hover:text-slate-700'
-                }`}
-              >
-                Today
+                Clear all
               </button>
             </div>
 
-            <input
-              type="date"
-              value={filterDate}
-              onChange={(e) => setFilterDate(e.target.value)}
-              aria-label="Filter by date"
-              className="px-3 py-1.5 text-xs font-medium bg-slate-50/70 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 transition"
-            />
-
-            {hasFilters && (
-              <button
-                type="button"
-                onClick={() => {
-                  setFilterDate('');
-                  onStatusFilterChange('all');
-                  onCustomerSearchChange('');
-                  onClearUnnamed();
-                }}
-                className="px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition"
-              >
-                Clear
-              </button>
+            {filteredAndSorted.length > 0 && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
+                <span className="font-semibold text-slate-700">
+                  {formatTotalWeight(filteredAndSorted)}
+                </span>
+                <span className="font-semibold text-emerald-700">
+                  Rev: {formatRupee(footerTotals.revenue)}
+                </span>
+                {footerTotals.pending > 0 && (
+                  <span className="font-semibold text-rose-600">
+                    Pending: {formatRupee(footerTotals.pending)}
+                  </span>
+                )}
+              </div>
             )}
           </div>
-        </div>
+        )}
       </div>
 
       {/* Table */}
@@ -447,13 +801,22 @@ export default function SalesTable({
                     </svg>
                   </div>
                   <p className="text-sm font-semibold text-slate-700 mt-3">
-                    {hasFilters ? 'No matching sales records found' : 'No sales entries yet'}
+                    {isFiltered ? 'No sales records match your filters' : 'No sales entries yet'}
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
-                    {hasFilters
-                      ? 'Try clearing your date, status, or customer filter.'
+                    {isFiltered
+                      ? 'Adjust or reset your active filters to see more entries.'
                       : 'Add your first entry using the form above.'}
                   </p>
+                  {isFiltered && (
+                    <button
+                      type="button"
+                      onClick={onResetFilters}
+                      className="mt-4 inline-flex items-center px-4 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-xl transition"
+                    >
+                      Reset All Filters
+                    </button>
+                  )}
                 </td>
               </tr>
             ) : (
@@ -482,14 +845,19 @@ export default function SalesTable({
 
                     <td className="px-5 py-3.5 whitespace-nowrap">
                       {cleanName ? (
-                        <div className="flex items-center gap-2 max-w-[190px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onFilterChange({ customerSearch: cleanName, onlyUnnamed: false })
+                          }
+                          title={`Filter by ${cleanName}`}
+                          className="flex items-center gap-2 max-w-[190px] text-left hover:text-indigo-700 transition"
+                        >
                           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600 text-xs font-bold">
                             {cleanName.charAt(0).toUpperCase()}
                           </span>
-                          <span className="font-medium text-slate-800 truncate" title={cleanName}>
-                            {cleanName}
-                          </span>
-                        </div>
+                          <span className="font-medium text-slate-800 truncate">{cleanName}</span>
+                        </button>
                       ) : (
                         <span className="text-slate-300 text-xs" title="No customer name">
                           —
@@ -625,7 +993,7 @@ export default function SalesTable({
             <tfoot>
               <tr className="bg-slate-50 border-t border-slate-200 text-sm">
                 <td className="px-5 py-3.5 font-semibold text-slate-600 whitespace-nowrap">
-                  {hasFilters ? 'Filtered Total' : 'Grand Total'}
+                  {isFiltered ? 'Filtered Total' : 'Grand Total'}
                 </td>
                 <td className="px-5 py-3.5 text-xs font-medium text-slate-500 whitespace-nowrap">
                   {footerTotals.customerCount > 0

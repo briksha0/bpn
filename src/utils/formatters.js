@@ -1,3 +1,15 @@
+export const DEFAULT_FILTERS = {
+  datePreset: 'all', // 'all' | 'today' | 'yesterday' | 'last7' | 'thisMonth' | 'lastMonth' | 'custom'
+  fromDate: '',
+  toDate: '',
+  status: 'all', // 'all' | 'online' | 'cash' | 'pending'
+  customerSearch: '',
+  onlyUnnamed: false,
+  unit: 'all', // 'all' | 'kg' | 'g'
+  minRupee: '',
+  maxRupee: '',
+};
+
 export const formatRupee = (amount) => {
   return new Intl.NumberFormat('en-IN', {
     style: 'currency',
@@ -96,12 +108,104 @@ export const formatTotalWeight = (entries) => {
   return `${g.toLocaleString('en-IN')} g`;
 };
 
-export const getTodayDate = () => {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
+const formatLocalDate = (dateObj) => {
+  const year = dateObj.getFullYear();
+  const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const day = String(dateObj.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+};
+
+export const getTodayDate = () => formatLocalDate(new Date());
+
+export const getDatePresetRange = (preset) => {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+  switch (preset) {
+    case 'today': {
+      const d = formatLocalDate(today);
+      return { fromDate: d, toDate: d };
+    }
+    case 'yesterday': {
+      const y = new Date(today);
+      y.setDate(today.getDate() - 1);
+      const d = formatLocalDate(y);
+      return { fromDate: d, toDate: d };
+    }
+    case 'last7': {
+      const start = new Date(today);
+      start.setDate(today.getDate() - 6);
+      return { fromDate: formatLocalDate(start), toDate: formatLocalDate(today) };
+    }
+    case 'thisMonth': {
+      const start = new Date(today.getFullYear(), today.getMonth(), 1);
+      return { fromDate: formatLocalDate(start), toDate: formatLocalDate(today) };
+    }
+    case 'lastMonth': {
+      const start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+      const end = new Date(today.getFullYear(), today.getMonth(), 0);
+      return { fromDate: formatLocalDate(start), toDate: formatLocalDate(end) };
+    }
+    case 'all':
+    default:
+      return { fromDate: '', toDate: '' };
+  }
+};
+
+export const matchesSaleFilters = (entry, filters, { ignoreStatus = false } = {}) => {
+  const f = filters || DEFAULT_FILTERS;
+
+  // Date range check (safe lexicographical comparison on YYYY-MM-DD)
+  if (f.fromDate && entry.date < f.fromDate) return false;
+  if (f.toDate && entry.date > f.toDate) return false;
+
+  // Customer check
+  const cleanName = (entry.customerName || '').trim();
+  const query = (f.customerSearch || '').trim().toLowerCase();
+  if (f.onlyUnnamed && cleanName) return false;
+  if (!f.onlyUnnamed && query && !cleanName.toLowerCase().includes(query)) return false;
+
+  // Unit check
+  const unit = entry.unit || 'kg';
+  if (f.unit && f.unit !== 'all' && unit !== f.unit) return false;
+
+  // Rupee amount range check
+  const amount = parseFloat(entry.rupee) || 0;
+  if (f.minRupee !== '' && f.minRupee !== null && f.minRupee !== undefined) {
+    const min = parseFloat(f.minRupee);
+    if (!isNaN(min) && amount < min) return false;
+  }
+  if (f.maxRupee !== '' && f.maxRupee !== null && f.maxRupee !== undefined) {
+    const max = parseFloat(f.maxRupee);
+    if (!isNaN(max) && amount > max) return false;
+  }
+
+  // Payment status check
+  if (!ignoreStatus && f.status && f.status !== 'all') {
+    const status = entry.paymentStatus || 'cash';
+    const paid = getPaidAmount(entry);
+    const pending = getPendingAmount(entry);
+
+    if (f.status === 'online') return status === 'online' && paid > 0;
+    if (f.status === 'cash') return status === 'cash' && paid > 0;
+    if (f.status === 'pending') return pending > 0 || status === 'pending';
+  }
+
+  return true;
+};
+
+export const hasActiveFilters = (filters) => {
+  const f = filters || DEFAULT_FILTERS;
+  return Boolean(
+    f.fromDate ||
+      f.toDate ||
+      (f.status && f.status !== 'all') ||
+      (f.customerSearch && f.customerSearch.trim()) ||
+      f.onlyUnnamed ||
+      (f.unit && f.unit !== 'all') ||
+      f.minRupee !== '' ||
+      f.maxRupee !== ''
+  );
 };
 
 export const formatDisplayDate = (dateStr) => {
